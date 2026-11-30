@@ -187,7 +187,58 @@ int nvt_touch_process(struct nvt_touch_core *core, const int16_t *matrix, unsign
     }
     ++core->frames_by_type[frame_type==4];
     int *delta=core->delta;
-    for (int i=0;i<NVT_NODES;++i) delta[i]=delta_at(matrix,core->reference,i);
+    unsigned noise_blocks[4][6] = {{0}};
+    unsigned neg_blocks[4][6] = {{0}};
+    int total_noisy = 0;
+    for (int i=0;i<NVT_NODES;++i) {
+        delta[i]=delta_at(matrix,core->reference,i);
+        if (delta[i] >= NVT_NOISE_THRESHOLD || delta[i] <= -NVT_NOISE_THRESHOLD) {
+            int row = i / NVT_COLUMNS;
+            int column = i % NVT_COLUMNS;
+            ++noise_blocks[row / 10][column / 10];
+            ++total_noisy;
+            if (delta[i] <= -NVT_NOISE_THRESHOLD) ++neg_blocks[row / 10][column / 10];
+        }
+    }
+    int blocks = 0, rows = 0, columns = 0;
+    int neg_block_count = 0, neg_rows = 0, neg_columns = 0;
+    for (int row = 0; row < 4; ++row) {
+        for (int column = 0; column < 6; ++column) {
+            if (noise_blocks[row][column] >= 15) {
+                ++blocks;
+                rows |= 1 << row;
+                columns |= 1 << column;
+            }
+            if (neg_blocks[row][column] >= 7) {
+                ++neg_block_count;
+                neg_rows |= 1 << row;
+                neg_columns |= 1 << column;
+            }
+        }
+    }
+    int widespread = (neg_block_count >= 8 && neg_rows == 0xf && neg_columns == 0x3f) ||
+                     (blocks >= 18 && rows == 0xf && columns == 0x3f && total_noisy >= 600);
+    if (core->noise_isolated) {
+        if (widespread) core->noise_clean_frames = 0;
+        else ++core->noise_clean_frames;
+        if (core->noise_clean_frames < 4) return -1;
+        core->noise_isolated = 0;
+        core->noise_clean_frames = 0;
+        core->noise_frames = 0;
+        core->quiet_frames = 0;
+    } else if (widespread) {
+        if (++core->noise_frames < 2) return -1;
+        int had_contact = 0;
+        for (int slot = 0; slot < NVT_SLOTS; ++slot) {
+            if (core->slots[slot].active && core->slots[slot].age >= 2) had_contact = 1;
+        }
+        memset(core->slots, 0, sizeof(core->slots));
+        core->noise_isolated = 1;
+        core->noise_clean_frames = 0;
+        return had_contact ? 0 : -1;
+    } else {
+        core->noise_frames = 0;
+    }
 
     // Steepest-ascent labelling: every node above the noise floor flows to the local maximum above it.
     int *label=core->label;
