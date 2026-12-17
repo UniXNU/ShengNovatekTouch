@@ -68,6 +68,191 @@ static void pinch_and_pause(const int offsets[][2], int fingers, int start, int 
     lift();
 }
 
+// Stylus scan frames fed to the finger core pulled the first 1948 reference nodes to 0 (hardware); the normal frames after them read
+// +5000 there, every slot filled and the reference, which only moves while nothing touches, never recovered.
+static void poison(void){for(int i=0;i<1948;++i)core.reference[i]=0;}
+static void poisoned_reference_rebuilds_and_lifts(void){
+    int16_t f[NVT_NODES];struct nvt_contact c[12];
+    settle();poison();
+    for(int frame=1;frame<=59;++frame){base_frame(f,2);assert(feed(f,c,12)>=0&&core.rebuilds[NVT_REBUILD_HEAL]==0);}
+    base_frame(f,2);assert(feed(f,c,12)==0);
+    assert(core.rebuilds[NVT_REBUILD_HEAL]==1&&!core.have_reference);
+    for(int s=0;s<NVT_SLOTS;++s)assert(!core.slots[s].active);
+    for(int frame=0;frame<NVT_STARTUP_FRAMES;++frame){base_frame(f,2);assert(feed(f,c,12)==-1);}
+    base_frame(f,2);assert(feed(f,c,12)==0);
+    for(int i=0;i<NVT_NODES;++i)assert(abs(core.reference[i]-(5000+(i%7)*3))<=2);
+}
+// A reference far above the panel reads as 400 nodes at -10000; it decays by 1/32 a frame once nothing touches, 1900 left at frame 60.
+static void reference_above_panel_rebuilds(void){
+    int16_t f[NVT_NODES];struct nvt_contact c[12];
+    settle();
+    for(int i=0;i<400;++i)core.reference[i]=15000;
+    for(int frame=0;frame<60;++frame){base_frame(f,2);feed(f,c,12);}
+    assert(core.rebuilds[NVT_REBUILD_HEAL]==1);
+}
+static void abnormal_frames_must_be_consecutive(void){
+    int16_t f[NVT_NODES],saved[NVT_NODES];struct nvt_contact c[12];
+    settle();memcpy(saved,core.reference,sizeof(saved));poison();
+    for(int frame=0;frame<59;++frame){base_frame(f,2);feed(f,c,12);}
+    memcpy(core.reference,saved,sizeof(saved));memset(core.slots,0,sizeof(core.slots));
+    base_frame(f,2);assert(feed(f,c,12)==0&&core.abnormal_frames==0);
+    poison();
+    for(int frame=0;frame<59;++frame){base_frame(f,2);feed(f,c,12);}
+    assert(core.rebuilds[NVT_REBUILD_HEAL]==0);
+}
+// A palm and ten fingers are normal: far fewer than NVT_HEAL_NODES nodes, never twelve slots.
+static void palm_and_ten_fingers_never_rebuild(void){
+    int16_t f[NVT_NODES];struct nvt_contact c[12];
+    settle();
+    for(int frame=0;frame<360;++frame){base_frame(f,2);blob(f,20,30,3000,4.0);feed(f,c,12);}
+    settle();
+    for(int frame=0;frame<360;++frame){
+        base_frame(f,2);
+        for(int r=0;r<2;++r)for(int k=0;k<5;++k)blob(f,r?30:8,6+k*12,900,1.3);
+        feed(f,c,12);
+    }
+    assert(core.rebuilds[NVT_REBUILD_HEAL]==0);
+}
+static void rebuild_keeps_the_counters(void){
+    int16_t f[NVT_NODES];struct nvt_contact c[12];
+    settle();
+    for(int frame=0;frame<10;++frame){base_frame(f,2);feed(f,c,12);}
+    const unsigned long typed=core.frames_by_type[1],refs=core.reference_frames;
+    assert(typed>0);
+    nvt_touch_rebuild(&core,NVT_REBUILD_LID);
+    assert(!core.have_reference&&core.rebuilds[NVT_REBUILD_LID]==1&&core.frames_by_type[1]==typed&&core.reference_frames==refs);
+    for(int frame=0;frame<NVT_STARTUP_FRAMES;++frame){base_frame(f,2);assert(feed(f,c,12)==-1);}
+    base_frame(f,2);assert(feed(f,c,12)==0);
+    nvt_touch_rebuild(&core,NVT_REBUILD_LID);
+    for(int frame=0;frame<NVT_STARTUP_FRAMES;++frame){base_frame(f,2);for(int i=0;i<NVT_NODES;++i)f[i]=(int16_t)(f[i]+1000);feed(f,c,12);}
+    for(int i=0;i<NVT_NODES;++i)assert(abs(core.reference[i]-(6000+(i%7)*3))<=2);
+    nvt_touch_rebuild(&core,NVT_REBUILD_KINDS);assert(core.rebuilds[NVT_REBUILD_LID]==2);
+}
+
+static void common_mode_frame(int16_t *matrix, int polarity) {
+    base_frame(matrix, 0);
+    for (int row = 0; row < 4; ++row) {
+        for (int column = 0; column < 6; ++column) {
+            int sign = polarity == 0 && (row + column) % 2 ? -1 : 1;
+            if (polarity < 0) sign = -1;
+            blob(matrix, row * 10 + 5, column * 10 + 5, sign * 900, 1.8);
+        }
+    }
+}
+
+static void common_mode_regression(void) {
+    int16_t matrix[NVT_NODES], reference[NVT_NODES];
+    struct nvt_contact out[NVT_SLOTS];
+    for (int polarity = -1; polarity <= 1; ++polarity) {
+        settle();
+        base_frame(matrix, 0);
+        blob(matrix, 20, 30, 900, 1.3);
+        assert(feed(matrix, out, NVT_SLOTS) == 0);
+        assert(feed(matrix, out, NVT_SLOTS) == 1);
+        memcpy(reference, core.reference, sizeof(reference));
+        common_mode_frame(matrix, polarity);
+        assert(feed(matrix, out, NVT_SLOTS) == -1);
+        assert(feed(matrix, out, NVT_SLOTS) == 0);
+        for (int slot = 0; slot < NVT_SLOTS; ++slot) assert(!core.slots[slot].active);
+        for (int frame = 2; frame < 1200; ++frame) {
+            assert(feed(matrix, out, NVT_SLOTS) == -1);
+            assert(memcmp(reference, core.reference, sizeof(reference)) == 0);
+        }
+        base_frame(matrix, 0);
+        for (int frame = 0; frame < 3; ++frame) assert(feed(matrix, out, NVT_SLOTS) == -1);
+        common_mode_frame(matrix, polarity);
+        assert(feed(matrix, out, NVT_SLOTS) == -1);
+        base_frame(matrix, 0);
+        for (int frame = 0; frame < 3; ++frame) assert(feed(matrix, out, NVT_SLOTS) == -1);
+        assert(feed(matrix, out, NVT_SLOTS) == 0);
+        blob(matrix, 20, 30, 900, 1.3);
+        assert(feed(matrix, out, NVT_SLOTS) == 0);
+        assert(feed(matrix, out, NVT_SLOTS) == 1);
+        lift();
+    }
+    settle();
+    common_mode_frame(matrix, 1);
+    assert(feed(matrix, out, NVT_SLOTS) == -1);
+    assert(feed(matrix, out, NVT_SLOTS) == -1);
+    assert(feed(matrix, out, NVT_SLOTS) == -1);
+    base_frame(matrix, 0);
+    for (int frame = 0; frame < 3; ++frame) assert(feed(matrix, out, NVT_SLOTS) == -1);
+    assert(feed(matrix, out, NVT_SLOTS) == 0);
+
+    settle();
+    base_frame(matrix, 0);
+    for (int node = 0; node < NVT_NODES; ++node) matrix[node] -= 400;
+    assert(feed(matrix, out, NVT_SLOTS) == -1);
+    assert(feed(matrix, out, NVT_SLOTS) == -1);
+    for (int frame = 0; frame < 20; ++frame) assert(feed(matrix, out, NVT_SLOTS) == -1);
+    base_frame(matrix, 0);
+    for (int frame = 0; frame < 3; ++frame) assert(feed(matrix, out, NVT_SLOTS) == -1);
+    assert(feed(matrix, out, NVT_SLOTS) == 0);
+
+    settle();
+    base_frame(matrix, 0);
+    blob(matrix, 20, 30, 900, 1.3);
+    assert(feed(matrix, out, NVT_SLOTS) == 0);
+    assert(feed(matrix, out, NVT_SLOTS) == 1);
+    int tracking_id = out[0].tracking_id;
+    memcpy(reference, core.reference, sizeof(reference));
+    common_mode_frame(matrix, 1);
+    assert(feed(matrix, out, NVT_SLOTS) == -1);
+    assert(memcmp(reference, core.reference, sizeof(reference)) == 0);
+    base_frame(matrix, 0);
+    blob(matrix, 20, 30, 900, 1.3);
+    assert(feed(matrix, out, NVT_SLOTS) == 1);
+    assert(out[0].tracking_id == tracking_id);
+    lift();
+
+    settle();
+    for (int frame = 0; frame < 200; ++frame) {
+        base_frame(matrix, 0);
+        blob(matrix, 15, 20, 900, 5.0);
+        assert(feed(matrix, out, NVT_SLOTS) == 0);
+    }
+    base_frame(matrix, 0);
+    assert(feed(matrix, out, NVT_SLOTS) == 0);
+    blob(matrix, 20, 30, 900, 1.3);
+    assert(feed(matrix, out, NVT_SLOTS) == 0);
+    assert(feed(matrix, out, NVT_SLOTS) == 1);
+    lift();
+
+    settle();
+    for (int frame = 0; frame < 200; ++frame) {
+        base_frame(matrix, 0);
+        blob(matrix, 10, 10, 900, 1.3);
+        blob(matrix, 10, 40, 900, 1.3);
+        blob(matrix, 20, 20, 900, 1.3);
+        blob(matrix, 30, 30, 900, 1.3);
+        blob(matrix, 30, 50, 900, 1.3);
+        assert(feed(matrix, out, NVT_SLOTS) == (frame == 0 ? 0 : 5));
+    }
+    lift();
+
+    // Five fingers placed directly on tile corners must never trip widespread noise isolation.
+    settle();
+    {
+        static const double corners[5][2] = {{9.5, 9.5}, {9.5, 29.5}, {29.5, 49.5}, {29.5, 29.5}, {29.5, 9.5}};
+        for (int frame = 0; frame < 8; ++frame) {
+            base_frame(matrix, 0);
+            for (int finger = 0; finger < 5; ++finger)
+                blob(matrix, corners[finger][0] + (frame < 2 ? 3 : 0), corners[finger][1], 900, 1.5);
+            assert(feed(matrix, out, NVT_SLOTS) == (frame == 0 ? 0 : 5));
+        }
+    }
+    lift();
+
+    // An unconfirmed 1-frame candidate followed by noise must return -1 (no spurious lift report).
+    settle();
+    base_frame(matrix, 0);
+    blob(matrix, 20, 30, 900, 1.3);
+    assert(feed(matrix, out, NVT_SLOTS) == 0);
+    common_mode_frame(matrix, -1);
+    assert(feed(matrix, out, NVT_SLOTS) == -1);
+    assert(feed(matrix, out, NVT_SLOTS) == -1);
+}
+
 int main(void){
     // Startup baseline: -1 for 72 frames, then a quiet frame yields no contacts.
     settle();
@@ -396,6 +581,12 @@ int main(void){
         }
         for(int s=0;s<NVT_SLOTS;++s)assert(!core.slots[s].active);
     }
-    puts("PASS: NvtTouchCore baseline, tracking, palm, smoothing, partial dropout, fast retap, edge onset, four/five-finger pinch and pause, overflow, drift, warm nodes and far-field of held fingers; synthetic frames");
+    poisoned_reference_rebuilds_and_lifts();
+    reference_above_panel_rebuilds();
+    abnormal_frames_must_be_consecutive();
+    palm_and_ten_fingers_never_rebuild();
+    rebuild_keeps_the_counters();
+    common_mode_regression();
+    puts("PASS: NvtTouchCore baseline, tracking, palm, smoothing, partial dropout, fast retap, edge onset, four/five-finger pinch and pause, overflow, drift, warm nodes, far-field, reference rebuild/self-healing and common-mode isolation; synthetic frames");
     return 0;
 }
