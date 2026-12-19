@@ -113,6 +113,7 @@ struct nvt_fw_info {
 int nvt_get_fw_info(struct nvt_chip *c, struct nvt_fw_info *info);
 // Host command {0xbf, cmd, 0, lo, hi} at the event buffer; the firmware clears the first byte when it has taken it.
 int nvt_set_custom_cmd(struct nvt_chip *c, uint8_t cmd, uint16_t value);
+int nvt_set_charger_mode(struct nvt_chip *c, int supplied);
 int nvt_set_doze_delay(struct nvt_chip *c, uint16_t value);
 int nvt_start_scanning(struct nvt_chip *c, struct nvt_fw_info *info);
 // Header integrity of a THP frame: the CRC/marker words at header+4/+8 and their complements at +12/+16.
@@ -121,7 +122,7 @@ int nvt_frame_header_valid(const uint8_t *frame);
 // integrity words, the counter, the type and the payload's data type (+0x38), so the full 5 KB frame is only read when it is new.
 #define NVT_THP_PEEK_LEN 64            // the window reaches the payload's data type at +0x38
 #define NVT_THP_DATA_TYPE 0x38         // payload byte: what the frame carries
-#define NVT_DATA_TYPE_STYLUS 0x1d      // a stylus scan: no mutual-capacitance matrix at NVT_THP_MATRIX_OFFSET
+#define NVT_DATA_TYPE_AUX 0x1d         // non-matrix 240 Hz auxiliary frame; not processed by finger-only THP
 int nvt_peek_frame_header(struct nvt_chip *c, uint8_t *hdr);   // hdr: NVT_THP_PEEK_LEN bytes
 int nvt_peek_valid(const uint8_t *hdr);
 unsigned nvt_peek_counter(const uint8_t *hdr);
