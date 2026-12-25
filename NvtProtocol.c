@@ -348,15 +348,33 @@ int nvt_set_charger_mode(struct nvt_chip *c, int supplied) {
     const uint8_t cmd[2] = { supplied ? 0x53U : 0x51U, 0x00U };
     return nvt_write(c, c->map->event_buf + NVT_EVENT_HOST_CMD, cmd, sizeof(cmd));
 }
-int nvt_start_scanning(struct nvt_chip *c, struct nvt_fw_info *info) {
+int nvt_set_pen_mode(struct nvt_chip *c, uint8_t model) {
+    if (!c || !c->map) return NVT_ERR_PARAM;
+    const uint8_t cmd[2] = { 0x7bU, model };
+    const uint32_t addr = c->map->event_buf + NVT_EVENT_HOST_CMD;
+    for (int tries = 0; tries < 3; ++tries) {
+        int r = nvt_write(c, addr, cmd, sizeof(cmd));
+        if (r) return r;
+        delay(c, 11);
+        uint8_t st = 0xffU;
+        r = nvt_read(c, addr, &st, 1);
+        if (r) return r;
+        if (!st) return 0;
+    }
+    return NVT_ERR_TIMEOUT;
+}
+int nvt_start_scanning_ex(struct nvt_chip *c, struct nvt_fw_info *info, int lock_finger_mode) {
     int r=nvt_get_fw_info(c,info);                 // a bad info block is reported but does not stop the sequence
     int info_err=r;
     if (r==NVT_ERR_BUS) return r;
-    if ((r=nvt_set_custom_cmd(c,0x04,0x00))) return r;   // keep controller in finger THP matrix scan mode
+    if (lock_finger_mode && (r=nvt_set_custom_cmd(c,0x04,0x00))) return r;   // keep controller in finger THP matrix scan mode
     if ((r=nvt_set_custom_cmd(c,0x19,0x00))) return r;   // idle baseline update
     if ((r=nvt_set_doze_delay(c,120))) return r;
     if ((r=nvt_set_custom_cmd(c,0x01,0x02))) return r;   // doze mode
     return info_err;
+}
+int nvt_start_scanning(struct nvt_chip *c, struct nvt_fw_info *info) {
+    return nvt_start_scanning_ex(c, info, 1);
 }
 int nvt_peek_valid(const uint8_t *h) {
     uint16_t crc=(uint16_t)(h[4]|(h[5]<<8)),inv=(uint16_t)(h[12]|(h[13]<<8));
