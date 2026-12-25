@@ -32,6 +32,7 @@ static void on_write(uint32_t addr,const uint8_t *d,size_t n){
     if(addr<=0x1FC925 && 0x1FC925<addr+n && mem[0x1FC925]==0x56)auto_copy_polls=3;
     if(addr==0x11C400+0x50 && d[0]==0xae)crc_enabled=1;
     if(addr==0x11C400+0x50 && n==5 && d[0]==0xbf){mem[addr]=cmd_busy_polls?0xbf:0;if(!cmd_busy_polls&&seq_log_n<8)seq_log[seq_log_n++]=d[1];}
+    if(addr==0x11C400+0x50 && n==2 && d[0]==0x7b){mem[addr]=cmd_busy_polls?0x7b:0;}
     if(addr==0x113718&&seq_log_n<8)seq_log[seq_log_n++]=addr;
     if(addr<=0x1FB50D && 0x1FB50D<addr+n && mem[0x1FB50D]==1) {
         ++boot_rdy_writes;
@@ -62,7 +63,7 @@ static int xfer(void *ctx,const uint8_t *tx,uint8_t *rx,size_t len){
         uint32_t a=addr+(uint32_t)k;uint8_t v=mem[a];
         if(a==0x1FC925 && auto_copy_polls){--auto_copy_polls;v=0x56;}
         if(a==0x1FC925 && !auto_copy_polls && v==0x56){} 
-        if(a==0x11C400+0x50 && v==0xbf){if(cmd_busy_polls){--cmd_busy_polls;}else{mem[a]=0;v=0;}}
+        if(a==0x11C400+0x50 && (v==0xbf || v==0x7b)){if(cmd_busy_polls){--cmd_busy_polls;}else{mem[a]=0;v=0;}}
         rx[2+k]=v;
     }
     if(addr<=0x1FC925 && 0x1FC925<addr+len-2 && !auto_copy_polls)mem[0x1FC925]=0;
@@ -135,6 +136,15 @@ int main(int argc,char **argv){
         assert(!nvt_set_doze_delay(&chip,120));assert(mem[0x113718]==120&&mem[0x113719]==0);
         unsigned d0=delays;cmd_busy_polls=0;seq_log_n=0;assert(!nvt_start_scanning(&chip,&info));
         assert(seq_log_n==4&&seq_log[0]==0x04&&seq_log[1]==0x19&&seq_log[2]==0x113718&&seq_log[3]==0x01&&delays>d0);
+        // Opt-in stylus scan start omits cmd 0x04 finger lock while preserving 0x19, doze delay, and 0x01.
+        assert(NVT_DATA_TYPE_STYLUS==NVT_DATA_TYPE_AUX);
+        cmd_busy_polls=0;seq_log_n=0;assert(!nvt_start_scanning_ex(&chip,&info,0));
+        assert(seq_log_n==3&&seq_log[0]==0x19&&seq_log[1]==0x113718&&seq_log[2]==0x01);
+        // Active stylus pen-mode command {0x7b, model}: immediate ack, retry, timeout, and parameter checks.
+        assert(nvt_set_pen_mode(NULL,1)==NVT_ERR_PARAM);
+        cmd_busy_polls=0;assert(!nvt_set_pen_mode(&chip,1));assert(mem[ev+0x51]==1);
+        cmd_busy_polls=1;assert(!nvt_set_pen_mode(&chip,2));assert(mem[ev+0x51]==2);
+        cmd_busy_polls=9;assert(nvt_set_pen_mode(&chip,1)==NVT_ERR_TIMEOUT);cmd_busy_polls=0;
         uint8_t f[NVT_THP_FRAME_LEN]={0};uint8_t *h=f+NVT_THP_HEADER_LEN;
         h[4]=0x34;h[5]=0x12;h[12]=0xcb;h[13]=0xed;h[8]=0x4e;h[9]=0x54;h[10]=0x50;h[11]=0x31;h[16]=0xb1;h[17]=0xab;h[18]=0xaf;h[19]=0xce;
         assert(nvt_frame_header_valid(f));h[17]^=1;assert(!nvt_frame_header_valid(f));
